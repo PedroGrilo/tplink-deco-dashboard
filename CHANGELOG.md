@@ -6,6 +6,8 @@ Format: one `## X.Y.Z - YYYY-MM-DD` heading per release, newest first, with one 
 
 ## Unreleased
 
+- The Docker image no longer includes npm, which the dashboard never used, so security scanners such as Trivy stop reporting its vulnerabilities (one of them critical).
+
 ## 0.6.0 - 2026-12-10
 
 - **Scheduled maintenance.** On the System page, have the Deco reboot the network every day or once a week at a set time, and install new firmware on its own in a night-time window. Both run on the Deco itself, even when the dashboard is off.
