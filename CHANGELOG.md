@@ -6,6 +6,8 @@ Format: one `## X.Y.Z - YYYY-MM-DD` heading per release, newest first, with one 
 
 ## Unreleased
 
+## 0.6.1 - 2026-12-15
+
 - Security: the Docker image no longer includes npm, npx, corepack or yarn, which the dashboard never used. This removes the critical `cross-spawn` vulnerability (CVE-2026-137199) that image scanners reported.
 
 ## 0.6.0 - 2026-12-10
