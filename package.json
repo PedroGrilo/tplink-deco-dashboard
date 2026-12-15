@@ -1,7 +1,7 @@
 {
   "name": "tplink-deco-dashboard",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Self-hosted web dashboard for TP-Link Deco mesh Wi-Fi (local API, no cloud).",
   "license": "MIT",
   "homepage": "https://pedrogrilo.github.io/tplink-deco-dashboard/",

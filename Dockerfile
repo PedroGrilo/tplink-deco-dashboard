@@ -13,6 +13,10 @@ ENV NODE_ENV=production \
     DECO_HOST=192.168.1.254 \
     DATA_DIR=/data
 WORKDIR /app
+# The app only needs `node` at runtime. npm, npx, corepack and yarn come with the base image and
+# carry their own bundled dependencies (e.g. cross-spawn) that security scanners flag, so drop them.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v* \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/dist-server ./dist-server
