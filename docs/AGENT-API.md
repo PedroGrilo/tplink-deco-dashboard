@@ -27,7 +27,7 @@ No cookies, no CSRF origin check, no session — a bad or missing token is a
 ## Read endpoints
 
 `/api/v1/health` · `/api/v1/openapi.json` · `/api/v1/actions` ·
-`overview` · `nodes` · `clients` · `network` · `wifi` · `parental` · `qos` ·
+`overview` (carries `attribution: ready|pending|off`) · `nodes` · `clients` · `network` · `wifi` · `parental` · `qos` ·
 `port-forwards` · `reservations` · `blocked` · `logs` · `firmware` ·
 `maintenance` · `vpn` · `mesh` · `time`
 

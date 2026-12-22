@@ -64,18 +64,35 @@ Retries fire **only** on transport errors (`unreachable`, `tmp_timeout`) —
 never on an auth failure, so a wrong password cannot burn the Deco's
 login-attempt budget (it locks local login after too many).
 
-## 3. Optional per-node client scan
+## 3. Per-node client attribution
 
-`overview()` queried every node separately. Measured here:
+`overview()` queried every Deco separately for its clients. Measured here:
 
 ```
 per-node client queries (10 nodes): 197,919 ms total
 mesh-wide client call  (1 call):     26,097 ms
 ```
 
-`DECO_NODE_CLIENT_SCAN=off` reads the whole mesh's clients in one call.
-Trade-off: the router does not say which node a client is attached to, so
-per-node `clientCount` stays 0. On this mesh that is **229 s → 36 s**.
+The obvious shortcut does not work. The mesh-wide call does return every client
+in one request, but on an X50 they all carry the same `access_host` (`"1"`), so
+it says nothing about which Deco a client is attached to. Verified by dumping the
+raw entries: **one distinct `access_host` value across all 62 clients.**
+
+So attribution is decoupled from the snapshot:
+
+| `DECO_NODE_CLIENT_SCAN` | Behaviour |
+|---|---|
+| `on` | ask every Deco during the snapshot (slow, ~200 s, always correct) |
+| `background` | **default** — snapshot stays fast (~36 s); attribution refreshed behind the scenes, cached for `DECO_NODE_SCAN_TTL_MS` (default 15 min) |
+| `off` | never attribute |
+
+`Overview.attribution` reports `ready` / `pending` / `off`, so "counts not known
+yet" is distinguishable from "these nodes have no clients" — the ambiguity that
+made a 61-client mesh report zero clients on every node.
+
+Measured with `background`: first snapshot 38 s reporting `pending`; ~180 s later
+`ready` with Kitchen 1, Hall upstairs 32, Office 9, Dining room 18 — 60 of 61
+clients placed (the remainder is a client the router would not attribute).
 
 ## 4. `package.json`
 
