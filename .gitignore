@@ -12,3 +12,11 @@ data/
 # local agent tooling
 .claude/skills/
 skills-lock.json
+
+# local secrets / generated output
+.env.local
+logs/
+dist-mcp/
+
+__pycache__/
+*.pyc

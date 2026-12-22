@@ -20,6 +20,7 @@ import type { SessionInfo } from "../shared/types.ts"
 import { RealDecoApi, type DecoApi } from "./deco/api.ts"
 import { DemoDecoApi } from "./deco/demo.ts"
 import { DecoError } from "./deco/transport.ts"
+import { createAgentApi } from "./agent-api.ts"
 import { HostError, RateLimiter, RAW_PATH, RAW_TMP_PATH, assertRouterHost, parseLanIp, parseMac, parseMacs, parseRouterName, parseWifiUpdate } from "./security.ts"
 import { DataFile, RouterMemory, parseLabel } from "./store.ts"
 import { Tracker } from "./tracker.ts"
@@ -172,6 +173,10 @@ if (ALLOWED_HOSTS.length) {
     await next()
   })
 }
+
+// Agent API: bearer-token, no cookies. Mounted ahead of the browser middleware
+// below so it does not inherit the session requirement or the CSRF origin check.
+app.route("/api/v1", createAgentApi({ getApi: agentApi }))
 
 app.use("/api/*", async (c, next) => {
   const wait = apiLimiter.check(clientIp(c))
@@ -746,6 +751,29 @@ setInterval(() => {
     snapshot(e).catch((err) => console.warn("[watch]", (err as Error).message))
   }
 }, WATCH_EVERY).unref()
+
+/**
+ * The router connection the agent API uses.
+ *
+ * The Deco keeps only ONE local admin session, so opening a second login would
+ * kick out whoever is already signed in. Reuse whatever the server already
+ * holds: a signed-in browser session, the pinned DECO_PASSWORD connection, or
+ * (only if neither exists) a fresh login with DECO_PASSWORD.
+ */
+async function agentApi(): Promise<DecoApi | null> {
+  for (const e of entries.values()) return e.api
+  if (!DECO_PASSWORD) return null
+  const target = await assertRouterHost(DEFAULT_HOST, ALLOW_PUBLIC_HOSTS)
+  const key = `${target}|${createHmac("sha256", PROCESS_KEY).update(DECO_PASSWORD).digest("hex")}`
+  const existing = entries.get(key)
+  if (existing) return existing.api
+  const api = new RealDecoApi(target, DECO_PASSWORD)
+  await api.login()
+  const entry = makeEntry(api, new RouterMemory(dataFile, target, FORGET_AFTER_DAYS), target)
+  api.setAccount(entry.memory.account ?? DEFAULT_ACCOUNT)
+  entries.set(key, { ...entry, pinned: true })
+  return api
+}
 
 /** DECO_PASSWORD: sign in to DECO_HOST at start, so alerts keep working after a restart. */
 async function pinRouter() {

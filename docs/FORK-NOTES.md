@@ -1,0 +1,110 @@
+# Fork notes: X50/X55 compatibility
+
+What this fork changes over upstream `PedroGrilo/tplink-deco-dashboard`, why,
+and what is worth sending upstream.
+
+Tested against a **Deco X50 1.2 (firmware 1.4.5, AP mode) master with nine
+satellites** (X50, X60, P7, E4R) and ~60 clients.
+
+## 1. Empty lists arrive as `{}`, not `[]` (the real bug)
+
+Upstream code reads router lists like this:
+
+```ts
+const rawNodes: Raw[] = devices?.device_list ?? []
+for (const c of perClient[i]?.client_list ?? []) { ... }
+```
+
+On this firmware an **empty list is an empty object**. `??` only catches
+`null`/`undefined`, so the `{}` slips through and the `for...of` throws:
+
+```
+object is not iterable (cannot read property Symbol(Symbol.iterator))
+```
+
+Because most nodes have no clients, `overview()` failed on **every** request —
+the dashboard's main page and `/api/v1/overview` were both dead.
+
+Fix: `asArray()` in `server/deco/common.ts`, applied to every router-supplied
+list (`device_list`, `client_list`, `owner_list`, `account_list`, …) in
+`api.ts` and `mesh.ts`:
+
+```ts
+export function asArray<T>(value: unknown): T[] {
+  if (Array.isArray(value)) return value as T[]
+  if (value && typeof value === "object") return Object.values(value as Record<string, T>)
+  return []
+}
+```
+
+Observed raw shapes on the X50:
+
+```
+Laundry   -> client_list = {}      (0 clients)
+Attic     -> client_list = {}      (0 clients)
+Hall up.  -> client_list = [ ... ] (48 clients)
+```
+
+Reproduce upstream with `tools/verify-live.mts`.
+
+## 2. Configurable timeouts and retries
+
+Defaults were 15 s, and this router needs 13–29 s **per call**. Every knob is
+now an env var:
+
+| Variable | Default | Why |
+|---|---|---|
+| `DECO_TIMEOUT_MS` | 15000 | this mesh needs ~45 s |
+| `DECO_SLOW_TIMEOUT_MS` | 60000 | firmware/cloud reads |
+| `DECO_RETRIES` | 2 | retry transport drops only |
+| `DECO_RETRY_BACKOFF_MS` | 1500 | linear backoff |
+| `DECO_PARALLEL` | 4 | set 1 here; the router serialises anyway |
+
+Retries fire **only** on transport errors (`unreachable`, `tmp_timeout`) —
+never on an auth failure, so a wrong password cannot burn the Deco's
+login-attempt budget (it locks local login after too many).
+
+## 3. Optional per-node client scan
+
+`overview()` queried every node separately. Measured here:
+
+```
+per-node client queries (10 nodes): 197,919 ms total
+mesh-wide client call  (1 call):     26,097 ms
+```
+
+`DECO_NODE_CLIENT_SCAN=off` reads the whole mesh's clients in one call.
+Trade-off: the router does not say which node a client is attached to, so
+per-node `clientCount` stays 0. On this mesh that is **229 s → 36 s**.
+
+## 4. `package.json`
+
+`npm start` and `npm run mcp` load `.env.local` via
+`node --env-file-if-exists` (needs Node ≥ 22.9), so credentials never have to
+appear on a command line.
+
+## Files touched
+
+```
+server/deco/common.ts      + asArray()
+server/deco/api.ts         list handling, NODE_CLIENT_SCAN, timeouts
+server/deco/mesh.ts        list handling
+server/deco/transport.ts   configurable timeouts, retry loop
+server/agent-api.ts        NEW  token API + generated OpenAPI
+server/mcp.ts              NEW  MCP stdio server
+server/index.ts            mounts /api/v1, agentApi() helper
+package.json               env-file loading, build:mcp, mcp
+docs/AGENT-API.md          NEW
+tools/patch-x50-x55*.py    the patches, re-runnable and idempotent
+tools/verify-live.mts      live check for the fix
+tools/time-nodes.mts       measures the per-node cost
+tools/test-agent-api.sh    live agent API test
+tools/test-mcp.sh          live MCP test
+```
+
+## Sending it upstream
+
+Patches 1–3 are the ones worth a PR: they are firmware-compatibility fixes
+with no behaviour change on firmware that already returns `[]`, and the flags
+default to the current behaviour. The agent API and MCP server are additive
+and could stay in this fork.

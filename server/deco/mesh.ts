@@ -15,6 +15,7 @@
  */
 import type { ClientMeshUpdate, RoomUpdate } from "../../shared/types.ts"
 import { b64, toB64 } from "./b64.ts"
+import { asArray } from "./common.ts"
 
 type Raw = Record<string, any>
 
@@ -22,12 +23,12 @@ export const normMac = (m: unknown) => String(m ?? "").toUpperCase().replace(/:/
 
 /** The device_id DEVICE_LIST_GET gives the Deco with this MAC. */
 export function deviceIdOf(list: Raw | null, mac: string): string | null {
-  const d = ((list?.device_list ?? []) as Raw[]).find((x) => normMac(x.mac) === normMac(mac))
+  const d = asArray<Raw>(list?.device_list).find((x) => normMac(x.mac) === normMac(mac))
   return d && typeof d.device_id === "string" && d.device_id ? d.device_id : null
 }
 
 export const roleOf = (list: Raw | null, mac: string): string | undefined =>
-  ((list?.device_list ?? []) as Raw[]).find((x) => normMac(x.mac) === normMac(mac))?.role
+  asArray<Raw>(list?.device_list).find((x) => normMac(x.mac) === normMac(mac))?.role
 
 /** NICKNAME_SET: a fresh bean, like the app's room picker. */
 export function roomParams(deviceId: string, u: RoomUpdate): Raw {
@@ -44,7 +45,7 @@ export function mapWiredAutoAdd(r: Raw | null): boolean | null {
 // ---- per-client mesh settings (CLIENT_LIST_GET / CLIENT_LIST_SET) ----
 
 export function findClient(list: Raw | null, mac: string): Raw | null {
-  return ((list?.client_list ?? []) as Raw[]).find((c) => normMac(c.mac) === normMac(mac)) ?? null
+  return asArray<Raw>(list?.client_list).find((c) => normMac(c.mac) === normMac(mac)) ?? null
 }
 
 /** The Deco a client is pinned to, as a MAC; null = any Deco; undefined = not offered for it. */
@@ -52,7 +53,7 @@ export function preferredNodeOf(client: Raw, devices: Raw | null): string | null
   const lp = client.link_priority
   if (!lp || typeof lp !== "object") return undefined
   if (lp.device_auto !== false || !lp.device_id) return null
-  const d = ((devices?.device_list ?? []) as Raw[]).find((x) => x.device_id === lp.device_id)
+  const d = asArray<Raw>(devices?.device_list).find((x) => x.device_id === lp.device_id)
   return d ? normMac(d.mac) : null
 }
 

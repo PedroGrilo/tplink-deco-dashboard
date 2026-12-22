@@ -57,7 +57,7 @@ import type {
 import { dhcpProblem, inSubnet, lanProblem } from "../../shared/network.ts"
 import { timezoneOffset } from "../../shared/timezones.ts"
 import { b64, toB64 } from "./b64.ts"
-import { DecoError, sleep, type DecoApi } from "./common.ts"
+import { asArray, DecoError, sleep, type DecoApi } from "./common.ts"
 import { DecoTransport } from "./transport.ts"
 import {
   EMPTY_NETWORK,
@@ -98,6 +98,13 @@ const SETTLE_MS = 15_000
 type Raw = Record<string, any>
 
 const num = (v: unknown) => (typeof v === "number" ? v : Number(v) || 0)
+/**
+ * Per-node client attribution costs one router query per Deco (~20 s each on an
+ * X50, serialised by the router). Set DECO_NODE_CLIENT_SCAN=off to read the
+ * whole mesh's client list in a single call instead; per-node counts are then 0.
+ */
+const NODE_CLIENT_SCAN = process.env.DECO_NODE_CLIENT_SCAN !== "off"
+
 const normMac = (m: unknown) => String(m ?? "").toUpperCase().replace(/:/g, "-")
 
 /** The reservation form names its conflicts (IP_CONFLICT, IP_CONFLICT_WITH_LAN_IP, IP_CONFLICT_WITH_RSVR_IP). */
@@ -322,27 +329,40 @@ export class RealDecoApi implements DecoApi {
     const slowP = this.slowReads()
     // The set of Decos rarely changes: ask the ones seen last time for their clients
     // while the device list is still on its way, instead of after it.
-    const early = new Map(this.nodeMacs.map((mac) => [mac, this.clientList(mac)]))
+    const early = new Map(NODE_CLIENT_SCAN ? this.nodeMacs.map((mac) => [mac, this.clientList(mac)]) : [])
     const devices = await this.read<Raw>("admin/device?form=device_list").catch((err) => {
       slowP.catch(() => {})
       throw err
     })
-    const rawNodes: Raw[] = devices?.device_list ?? []
+    const rawNodes = asArray<Raw>(devices?.device_list)
     const nodes: DecoNode[] = rawNodes.map(mapNode)
     this.nodeMacs = rawNodes.map((d) => String(d.mac))
 
-    // Ask each Deco for its own clients so we know who is attached where (new Decos now).
-    const [perClient, { wan: wanRaw, wlan: wlanRaw }] = await Promise.all([
-      Promise.all(rawNodes.map((d) => early.get(String(d.mac)) ?? this.clientList(d.mac))),
-      slowP,
-    ])
     const byMac = new Map<string, Client>()
-    rawNodes.forEach((d, i) => {
-      for (const c of perClient[i]?.client_list ?? []) byMac.set(normMac(c.mac), mapClient(c, normMac(d.mac)))
-    })
+    let wanRaw: Raw | null = null
+    let wlanRaw: Raw | null = null
+    if (NODE_CLIENT_SCAN) {
+      // Ask each Deco for its own clients so we know who is attached where.
+      // Expensive on a slow mesh: one query per node, and the router answers them one at a time.
+      const [perClient, slow] = await Promise.all([
+        Promise.all(rawNodes.map((d) => early.get(String(d.mac)) ?? this.clientList(d.mac))),
+        slowP,
+      ])
+      wanRaw = slow.wan
+      wlanRaw = slow.wlan
+      rawNodes.forEach((d, i) => {
+        for (const c of asArray<Raw>(perClient[i]?.client_list)) byMac.set(normMac(c.mac), mapClient(c, normMac(d.mac)))
+      })
+    } else {
+      // One call for the whole mesh. Much faster, but the router does not reveal
+      // which node each client is on, so per-node counts stay 0.
+      const slow = await slowP
+      wanRaw = slow.wan
+      wlanRaw = slow.wlan
+    }
     if (byMac.size === 0) {
       const res = await this.optional(this.read<Raw>("admin/client?form=client_list", { device_mac: "default" }))
-      for (const c of res?.client_list ?? []) byMac.set(normMac(c.mac), mapClient(c))
+      for (const c of asArray<Raw>(res?.client_list)) byMac.set(normMac(c.mac), mapClient(c))
     }
     const clients = [...byMac.values()]
     for (const n of nodes) n.clientCount = clients.filter((c) => c.nodeMac === n.mac && c.online).length
@@ -426,7 +446,7 @@ export class RealDecoApi implements DecoApi {
   async reboot(macs?: string[]) {
     const devices = await this.read<Raw>("admin/device?form=device_list")
     const wanted = macs?.length ? new Set(macs.map(normMac)) : null
-    const list: string[] = (devices?.device_list ?? []).map((d: Raw) => d.mac).filter((m: string) => !wanted || wanted.has(normMac(m)))
+    const list: string[] = asArray<Raw>(devices?.device_list).map((d) => String(d.mac)).filter((m) => !wanted || wanted.has(normMac(m)))
     if (!list.length) throw new Error("Nenhum Deco corresponde ao pedido")
     await this.t.request("admin/device?form=system", { operation: "reboot", params: { mac_list: list.map((mac) => ({ mac })) } })
   }
@@ -535,7 +555,7 @@ export class RealDecoApi implements DecoApi {
 
   async renameClient(mac: string, name: string) {
     const res = await this.read<Raw>("admin/client?form=client_list", { device_mac: "default" })
-    const c = (res?.client_list ?? []).find((x: Raw) => normMac(x.mac) === normMac(mac))
+    const c = asArray<Raw>(res?.client_list).find((x) => normMac(x.mac) === normMac(mac))
     if (!c) throw new DecoError("client_not_online", "The client must be online to rename it on the router", 409)
     // Without user_set_name_type the firmware acknowledges the write but keeps the old name.
     await this.t.request("admin/client?form=client_list", {
@@ -997,7 +1017,7 @@ export class RealDecoApi implements DecoApi {
 
   async setPriority(mac: string, duration: number) {
     const res = await this.optional(this.read<Raw>("admin/client?form=client_list", { device_mac: "default" }))
-    const cur = ((res?.client_list ?? []) as Raw[]).find((x) => normMac(x.mac) === normMac(mac))
+    const cur = asArray<Raw>(res?.client_list).find((x) => normMac(x.mac) === normMac(mac))
     await this.netChange((c) => c.call(Op.CLIENT_LIST_SET, priorityParams(cur?.mac ?? normMac(mac), cur?.space_id, duration)))
   }
 
@@ -1013,7 +1033,7 @@ export class RealDecoApi implements DecoApi {
   /** A device can only be in one profile: refuse before the router does, with a clearer error. */
   private checkClients(list: Raw, u: ParentalInput, id?: string) {
     const taken = new Set(
-      ((list.owner_list ?? []) as Raw[]).filter((o) => String(o.owner_id) !== id).flatMap((o) => ((o.client_list ?? []) as unknown[]).map(normMac)),
+      asArray<Raw>(list.owner_list).filter((o) => String(o.owner_id) !== id).flatMap((o) => asArray<unknown>(o.client_list).map(normMac)),
     )
     if (u.clients.some((m) => taken.has(m))) throw new DecoError("client_in_profile", "One of these devices is already in another profile", 409)
   }
@@ -1022,7 +1042,7 @@ export class RealDecoApi implements DecoApi {
     await this.netChange(async (c) => {
       const list = await this.need(c, Op.PARENTAL_OWNER_LIST_GET)
       const max = Number(list.owner_max_count) || 16
-      if (((list.owner_list ?? []) as Raw[]).length >= max) throw new DecoError("profiles_full", "This Deco has no room for another profile", 409)
+      if (asArray<Raw>(list.owner_list).length >= max) throw new DecoError("profiles_full", "This Deco has no room for another profile", 409)
       this.checkClients(list, u)
       const res = await c.call<Raw>(Op.PARENTAL_OWNER_ADD, addParams(u))
       const id = String(res?.owner_id ?? "")
@@ -1035,7 +1055,7 @@ export class RealDecoApi implements DecoApi {
   async modifyProfile(id: string, u: ParentalInput) {
     await this.netChange(async (c) => {
       const list = await this.need(c, Op.PARENTAL_OWNER_LIST_GET)
-      if (!((list.owner_list ?? []) as Raw[]).some((o) => String(o.owner_id) === id)) throw new DecoError("not_found", "That profile no longer exists", 404)
+      if (!asArray<Raw>(list.owner_list).some((o) => String(o.owner_id) === id)) throw new DecoError("not_found", "That profile no longer exists", 404)
       this.checkClients(list, u, id)
       await c.call(Op.PARENTAL_OWNER_MODIFY, modifyParams(id, u))
     })
@@ -1197,7 +1217,7 @@ export class RealDecoApi implements DecoApi {
 
   async modifyVpnAccount(type: VpnType, id: string, u: VpnAccountInput) {
     await this.vpnChange(async (c) => {
-      const cur = ((await this.vpnServer(c, type)).account_list ?? []).find((a: Raw) => String(a.id) === id)
+      const cur = asArray<Raw>((await this.vpnServer(c, type)).account_list).find((a) => String(a.id) === id)
       if (!cur) throw new DecoError("not_found", "That account no longer exists", 404)
       // The stored bean with the new name (and password): a WireGuard peer keeps its addresses, a login its old password.
       const bean = { ...cur, username: toB64(u.username), ...(u.password !== undefined && type !== "wireguardvpn" ? { password: toB64(u.password) } : {}) }
@@ -1222,7 +1242,7 @@ export class RealDecoApi implements DecoApi {
     return this.tmp.run(async (c) => {
       if (type === "wireguardvpn") {
         if (!accountId) throw new DecoError("bad_request", "Pick a WireGuard peer", 400)
-        const peer = ((await this.vpnServer(c, type)).account_list ?? []).find((a: Raw) => String(a.id) === accountId)
+        const peer = asArray<Raw>((await this.vpnServer(c, type)).account_list).find((a) => String(a.id) === accountId)
         const conf = await c.call<Raw>(Op.WIREGUARDVPN_CONFIG_GET, { account_id: accountId })
         if (typeof conf?.config !== "string" || !conf.config) throw new DecoError("not_supported", "The Deco gave no configuration for that peer", 409)
         const name = (b64(peer?.username) || "peer").replace(/[^\w.-]+/g, "_")
