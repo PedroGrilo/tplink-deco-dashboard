@@ -108,3 +108,31 @@ Patches 1–3 are the ones worth a PR: they are firmware-compatibility fixes
 with no behaviour change on firmware that already returns `[]`, and the flags
 default to the current behaviour. The agent API and MCP server are additive
 and could stay in this fork.
+
+## 5. Mutating actions are tiered, off by default, and audited
+
+Exposing `block`/`reboot` over a token API is the part most likely to bite, so
+writes are grouped by blast radius and gated independently of reads:
+
+| Tier | Count | Gate |
+|---|---|---|
+| safe | 13 | `DECO_AGENT_WRITES=safe` (or `full`) |
+| disruptive | 14 | `DECO_AGENT_WRITES=full` |
+| dangerous | 14 | `DECO_AGENT_WRITE_DANGEROUS=true` **and** named in `DECO_AGENT_WRITE_ALLOW` |
+
+The allow-list is **additive**: `writes=safe` + `allow=reboot` gives the safe set
+plus reboot, rather than replacing the set. (The first cut replaced it, which meant
+granting one dangerous action silently switched off every safe one.)
+
+Also added:
+
+- `?dryRun=1` — validates an action, runs the guards, and reports what it *would*
+  do without contacting the router.
+- Guards: never block a Deco; never block the caller or this server; a whole-mesh
+  `reboot` needs `{"confirm":"reboot-all"}`; every dangerous action needs
+  `{"confirm":"<name>"}`.
+- An audit log at `$DATA_DIR/agent-audit.log`, with fields that look like secrets
+  stored as `[redacted]`.
+
+The write paths are tested against the in-memory demo router
+(`tools/test-agent-writes-demo.py`), not against a live network.

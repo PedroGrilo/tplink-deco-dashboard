@@ -762,6 +762,15 @@ setInterval(() => {
  */
 async function agentApi(): Promise<DecoApi | null> {
   for (const e of entries.values()) return e.api
+  // DECO_HOST=demo: the in-memory router. Lets write paths be exercised with no
+  // real network attached.
+  if (ALLOW_DEMO && DEFAULT_HOST.trim().toLowerCase() === "demo") {
+    const existing = entries.get("demo")
+    if (existing) return existing.api
+    const entry = makeEntry(new DemoDecoApi(), new RouterMemory(demoFile, "demo", FORGET_AFTER_DAYS), "demo")
+    entries.set("demo", entry)
+    return entry.api
+  }
   if (!DECO_PASSWORD) return null
   const target = await assertRouterHost(DEFAULT_HOST, ALLOW_PUBLIC_HOSTS)
   const key = `${target}|${createHmac("sha256", PROCESS_KEY).update(DECO_PASSWORD).digest("hex")}`
