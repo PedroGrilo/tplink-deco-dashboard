@@ -159,4 +159,17 @@ export interface DecoApi {
   logout(): Promise<void>
 }
 
+/**
+ * Router-supplied lists arrive as `[]` on most firmwares, but as `{}` on some
+ * (observed on X50 1.2 fw 1.4.5, also reported on X55). Nullish coalescing
+ * does not catch an empty object, so iterating it throws "object is not
+ * iterable" and takes the whole snapshot down. Every list field goes through
+ * here so a single odd firmware cannot break the overview.
+ */
+export function asArray<T>(value: unknown): T[] {
+  if (Array.isArray(value)) return value as T[]
+  if (value && typeof value === "object") return Object.values(value as Record<string, T>)
+  return []
+}
+
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))

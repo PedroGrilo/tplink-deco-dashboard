@@ -1,11 +1,19 @@
 import { Agent, fetch, type Headers } from "undici"
-import { DecoError } from "./common.ts"
+import { DecoError, sleep } from "./common.ts"
 import { aesDecrypt, aesEncrypt, md5Hex, parseRsaKey, randomDigits, rsaEncrypt, type RsaKey } from "./crypto.ts"
 
 // Deco routers serve the local API over HTTPS with a self-signed certificate.
-const insecureAgent = new Agent({ connect: { rejectUnauthorized: false }, headersTimeout: 15_000, bodyTimeout: 15_000 })
+/**
+ * How long to wait for a reply. Some Decos are slow: an X50 (fw 1.4.5) can take
+ * 12-15 s to answer a single read, and per-node client queries are slower still,
+ * so the 15 s ceiling is configurable.
+ */
+const TIMEOUT_MS = Math.max(5_000, Number(process.env.DECO_TIMEOUT_MS ?? 15_000) || 15_000)
+const SLOW_TIMEOUT_MS = Math.max(TIMEOUT_MS, Number(process.env.DECO_SLOW_TIMEOUT_MS ?? 60_000) || 60_000)
+
+const insecureAgent = new Agent({ connect: { rejectUnauthorized: false }, headersTimeout: TIMEOUT_MS, bodyTimeout: TIMEOUT_MS })
 /** For requests the router answers only after talking to TP-Link's servers (firmware checks). */
-const slowAgent = new Agent({ connect: { rejectUnauthorized: false }, headersTimeout: 60_000, bodyTimeout: 60_000 })
+const slowAgent = new Agent({ connect: { rejectUnauthorized: false }, headersTimeout: SLOW_TIMEOUT_MS, bodyTimeout: SLOW_TIMEOUT_MS })
 
 export { DecoError }
 
@@ -23,6 +31,19 @@ export function normaliseHost(input: string): string {
 
 /** Requests in flight at once; the Deco answers each one slowly, so a few in parallel cut the wait. */
 const MAX_PARALLEL = Math.min(8, Math.max(1, Number(process.env.DECO_PARALLEL ?? 4) || 1))
+
+/**
+ * A slow mesh drops the odd read: a request that timed out once usually answers
+ * on the next try. Only transport-level failures are retried - never an
+ * authentication or a router error, so a wrong password is still reported at
+ * once and cannot burn the Deco's login-attempt budget.
+ */
+const RETRIES = Math.max(0, Number(process.env.DECO_RETRIES ?? 2) || 0)
+const RETRY_BACKOFF_MS = Math.max(0, Number(process.env.DECO_RETRY_BACKOFF_MS ?? 1_500) || 0)
+
+function isTransient(err: unknown): boolean {
+  return err instanceof DecoError && (err.key === "unreachable" || err.key === "tmp_timeout")
+}
 
 const FORM = "application/x-www-form-urlencoded; charset=UTF-8"
 
@@ -225,14 +246,20 @@ export class DecoTransport {
       if (this.loggingIn) await this.loggingIn
       if (!this.session) await this.relogin()
       const used = this.session
-      try {
-        return await this.send<T>(path, payload, opts)
-      } catch (err) {
-        if (err instanceof DecoError && (err.status === 401 || err.code === -40401)) {
-          await this.relogin(used)
+      for (let attempt = 0; ; attempt++) {
+        try {
           return await this.send<T>(path, payload, opts)
+        } catch (err) {
+          if (err instanceof DecoError && (err.status === 401 || err.code === -40401)) {
+            await this.relogin(used)
+            return await this.send<T>(path, payload, opts)
+          }
+          if (attempt < RETRIES && isTransient(err)) {
+            await sleep(RETRY_BACKOFF_MS * (attempt + 1))
+            continue
+          }
+          throw err
         }
-        throw err
       }
     } finally {
       this.release()

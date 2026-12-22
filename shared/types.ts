@@ -149,6 +149,12 @@ export interface Overview {
   wan: WanInfo | null
   performance: Performance | null
   wifi: WifiBand[]
+  /**
+   * Whether per-node client counts are populated yet. Attribution needs one
+   * router call per Deco, so it is refreshed in the background: "pending" means
+   * the counts are not known yet, not that the nodes have no clients.
+   */
+  attribution?: "ready" | "pending" | "off"
   /** null when the router has no IoT network */
   iot?: IotNetwork | null
 }

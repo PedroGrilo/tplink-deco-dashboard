@@ -20,6 +20,7 @@ import type { SessionInfo } from "../shared/types.ts"
 import { RealDecoApi, type DecoApi } from "./deco/api.ts"
 import { DemoDecoApi } from "./deco/demo.ts"
 import { DecoError } from "./deco/transport.ts"
+import { createAgentApi } from "./agent-api.ts"
 import { HostError, RateLimiter, RAW_PATH, RAW_TMP_PATH, assertRouterHost, parseLanIp, parseMac, parseMacs, parseRouterName, parseWifiUpdate } from "./security.ts"
 import { DataFile, RouterMemory, parseLabel } from "./store.ts"
 import { Tracker } from "./tracker.ts"
@@ -38,6 +39,8 @@ const COOKIE_SECURE = process.env.COOKIE_SECURE === "true"
 const SESSION_TTL = Number(process.env.SESSION_TTL_HOURS ?? 12) * 3600_000
 const COOKIE = "deco_session"
 const STATIC_DIR = process.env.STATIC_DIR ?? "./dist"
+/** Address to listen on. Default is every interface; set DECO_BIND to pin it (e.g. a VPN address). */
+const BIND = process.env.DECO_BIND ?? "0.0.0.0"
 /** Only the configured router may be used (closes the "connect to any LAN address" surface of the login form). */
 const LOCK_HOST = process.env.LOCK_HOST === "true"
 /** The raw API console can send any request to the router; turn it off if you do not need it. */
@@ -172,6 +175,10 @@ if (ALLOWED_HOSTS.length) {
     await next()
   })
 }
+
+// Agent API: bearer-token, no cookies. Mounted ahead of the browser middleware
+// below so it does not inherit the session requirement or the CSRF origin check.
+app.route("/api/v1", createAgentApi({ getApi: agentApi }))
 
 app.use("/api/*", async (c, next) => {
   const wait = apiLimiter.check(clientIp(c))
@@ -747,6 +754,38 @@ setInterval(() => {
   }
 }, WATCH_EVERY).unref()
 
+/**
+ * The router connection the agent API uses.
+ *
+ * The Deco keeps only ONE local admin session, so opening a second login would
+ * kick out whoever is already signed in. Reuse whatever the server already
+ * holds: a signed-in browser session, the pinned DECO_PASSWORD connection, or
+ * (only if neither exists) a fresh login with DECO_PASSWORD.
+ */
+async function agentApi(): Promise<DecoApi | null> {
+  for (const e of entries.values()) return e.api
+  // DECO_HOST=demo: the in-memory router. Lets write paths be exercised with no
+  // real network attached.
+  if (ALLOW_DEMO && DEFAULT_HOST.trim().toLowerCase() === "demo") {
+    const existing = entries.get("demo")
+    if (existing) return existing.api
+    const entry = makeEntry(new DemoDecoApi(), new RouterMemory(demoFile, "demo", FORGET_AFTER_DAYS), "demo")
+    entries.set("demo", entry)
+    return entry.api
+  }
+  if (!DECO_PASSWORD) return null
+  const target = await assertRouterHost(DEFAULT_HOST, ALLOW_PUBLIC_HOSTS)
+  const key = `${target}|${createHmac("sha256", PROCESS_KEY).update(DECO_PASSWORD).digest("hex")}`
+  const existing = entries.get(key)
+  if (existing) return existing.api
+  const api = new RealDecoApi(target, DECO_PASSWORD)
+  await api.login()
+  const entry = makeEntry(api, new RouterMemory(dataFile, target, FORGET_AFTER_DAYS), target)
+  api.setAccount(entry.memory.account ?? DEFAULT_ACCOUNT)
+  entries.set(key, { ...entry, pinned: true })
+  return api
+}
+
 /** DECO_PASSWORD: sign in to DECO_HOST at start, so alerts keep working after a restart. */
 async function pinRouter() {
   try {
@@ -845,6 +884,6 @@ if (existsSync(STATIC_DIR)) {
   app.get("*", (c) => c.html(indexHtml))
 }
 
-serve({ fetch: app.fetch, port: PORT }, () => {
-  console.log(`Deco dashboard listening on http://0.0.0.0:${PORT} (default router: ${DEFAULT_HOST})`)
+serve({ fetch: app.fetch, port: PORT, hostname: BIND }, () => {
+  console.log(`Deco dashboard listening on http://${BIND}:${PORT} (default router: ${DEFAULT_HOST})`)
 })

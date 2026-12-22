@@ -172,6 +172,7 @@ export class DemoDecoApi implements DecoApi {
       host: "demo",
       demo: true,
       fetchedAt: Date.now(),
+      attribution: "ready" as const,
       nodes: structuredClone(this.nodes),
       // Like the real router: only clients that are online right now (the dashboard remembers the rest).
       clients: structuredClone(this.clients.filter((c) => c.online && !this.blockList.some((b) => b.mac === c.mac))).map((c) => this.withPriority(c)),
